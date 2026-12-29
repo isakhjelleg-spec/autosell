@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.InputConstants;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenEvents;
+import net.fabricmc.fabric.api.client.screen.v1.ScreenKeyboardEvents;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
@@ -18,12 +20,13 @@ public class AutoSell implements ClientModInitializer {
 	private static final int CLICK_DELAY = 2;         // ticks between each item moved
 	private static final int OPEN_WAIT = 10;          // ticks to wait after the menu opens
 	private static final int TIMEOUT = 100;           // give up if /sell opens nothing
-	private static final int AUTO_COOLDOWN = 200;     // ticks between automatic sells
+	private static final int REPEAT_DELAY = 40;       // ticks to wait between each /sell
 
 	private enum State { IDLE, WAITING, SELLING }
 
 	private State state = State.IDLE;
-	private boolean auto = false;
+	private boolean running = false;
+	private int failures = 0;
 	private int timer = 0;
 	private int cooldown = 0;
 	private int nextSlot = 0;
@@ -33,35 +36,50 @@ public class AutoSell implements ClientModInitializer {
 	public void onInitializeClient() {
 		KeyMapping sellKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
 				"key.autosell.sell", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_K, KeyMapping.Category.MISC));
-		KeyMapping autoKey = KeyBindingHelper.registerKeyBinding(new KeyMapping(
-				"key.autosell.auto", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_J, KeyMapping.Category.MISC));
 
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			if (client.player == null || client.gameMode == null) {
 				state = State.IDLE;
-				auto = false;
+				running = false;
 				return;
 			}
-			while (autoKey.consumeClick()) {
-				auto = !auto;
-				say(client, "AutoSell auto mode: " + (auto ? "ON" : "OFF"));
-			}
-			boolean pressed = false;
-			while (sellKey.consumeClick()) pressed = true;
-			tick(client, pressed);
+			while (sellKey.consumeClick()) toggle(client);
+			tick(client);
 		});
+
+		// Normal key presses are ignored while a menu is open, so also listen there
+		ScreenEvents.AFTER_INIT.register((client, screen, width, height) ->
+				ScreenKeyboardEvents.afterKeyPress(screen).register((current, event) -> {
+					if (running && sellKey.matches(event)) toggle(client);
+				}));
 	}
 
-	private void tick(Minecraft client, boolean pressed) {
+	private void toggle(Minecraft client) {
+		running = !running;
+		failures = 0;
+		cooldown = 0;
+		say(client, "AutoSell: " + (running ? "ON" : "OFF"));
+		if (!running && state != State.IDLE) {
+			if (state == State.SELLING) client.player.closeContainer();
+			state = State.IDLE;
+		}
+	}
+
+	private boolean hasItems(Minecraft client) {
+		for (int i = KEEP_HOTBAR ? 9 : 0; i < 36; i++) {
+			if (!client.player.getInventory().getItem(i).isEmpty()) return true;
+		}
+		return false;
+	}
+
+	private void tick(Minecraft client) {
 		if (cooldown > 0) cooldown--;
 
 		if (state == State.IDLE) {
-			boolean full = auto && cooldown == 0 && client.player.getInventory().getFreeSlot() == -1;
-			if ((pressed || full) && client.screen == null) {
+			if (running && cooldown == 0 && client.screen == null && hasItems(client)) {
 				client.player.connection.sendCommand("sell");
 				state = State.WAITING;
 				timer = 0;
-				cooldown = AUTO_COOLDOWN;
 			}
 			return;
 		}
@@ -71,12 +89,17 @@ public class AutoSell implements ClientModInitializer {
 		if (state == State.WAITING) {
 			if (menu != client.player.inventoryMenu) {
 				state = State.SELLING;
+				failures = 0;
 				menuId = menu.containerId;
 				nextSlot = 0;
 				timer = OPEN_WAIT;
 			} else if (++timer > TIMEOUT) {
 				state = State.IDLE;
-				say(client, "AutoSell: /sell did not open a menu");
+				cooldown = REPEAT_DELAY;
+				if (++failures >= 3) {
+					running = false;
+					say(client, "AutoSell stopped: /sell did not open a menu");
+				}
 			}
 			return;
 		}
@@ -84,6 +107,7 @@ public class AutoSell implements ClientModInitializer {
 		// SELLING: stop if the menu was closed or swapped
 		if (menu == client.player.inventoryMenu || menu.containerId != menuId) {
 			state = State.IDLE;
+			cooldown = REPEAT_DELAY;
 			return;
 		}
 		if (timer-- > 0) return;
@@ -100,6 +124,7 @@ public class AutoSell implements ClientModInitializer {
 
 		client.player.closeContainer();
 		state = State.IDLE;
+		cooldown = REPEAT_DELAY;
 	}
 
 	private static void say(Minecraft client, String text) {
