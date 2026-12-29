@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "autosell",
+  "version": "1.0.0",
+  "name": "AutoSell",
+  "description": "Runs /sell and moves your inventory into the sell menu.",
+  "environment": "client",
+  "entrypoints": { "client": ["autosell.AutoSell"] },
+  "depends": { "fabricloader": ">=0.18.0", "minecraft": "1.21.11", "java": ">=21", "fabric-api": "*" }
+}
